@@ -1,0 +1,145 @@
+/[Bb]in/
+/[Oo]bj/
+/[Dd]ebug/
+/[Rr]elease/
+/x64/
+/x86/
+/[Ww][Ii][Nn]32/
+/[Aa][Rr][Mm]/
+/[Aa][Rr][Mm]64/
+bld/
+out/
+build/
+
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.userprefs
+.vscode/
+
+# Build results
+*_i.c
+*_p.c
+*_h.h
+*.ilk
+*.meta
+*.obj
+*.iobj
+*.pch
+*.pdb
+*.ipdb
+*.pgc
+*.pgd
+*.rsp
+*.sbr
+*.tlb
+*.tli
+*.tlh
+*.tmp
+*.tmp_proj
+*_wpftmp.csproj
+*.log
+*.vspscc
+*.vssscc
+.builds
+*.pidb
+*.svclog
+*.scc
+
+# Build logs
+build_log*.txt
+*.log
+
+# Intermediates
+*.exp
+*.lib
+!third_party/webview2/win-x64/WebView2LoaderStatic.lib
+!third_party/webview2/win-arm64/WebView2LoaderStatic.lib
+*.iobj
+*.ipdb
+
+# Archives and large binaries
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+
+# User-specific files
+*.ini
+!Starview.ini.tpl
+!Starview_ru.ini.tpl
+!src/JPEGView/Config/Starview.ini
+
+# Windows image file caches
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Windows Installer files
+*.cab
+*.msi
+*.msix
+*.msixbundle
+*.msm
+*.msp
+*.lnk
+
+# Backup files
+*.bak
+*~
+
+# Old project folders
+jpegview-static-post2024-vs2019-x64/
+
+# Git backup
+.git.backup/
+
+# Helper scripts (not needed in repo)
+* .ps1
+*.bat
+*.py
+*.etl
+*.csv
+scratch/
+
+.agent/
+.agents/
+.cursorignore
+.aiignore
+
+# VCPKG intermediates
+vcpkg_installed/
+vcpkg-packages/
+vcpkg-downloads/
+third_party/vcpkg/buildtrees/
+third_party/vcpkg/downloads/
+third_party/vcpkg/packages/
+
+# Compilation database and CMake user presets
+compile_commands.json
+CMakeUserPresets.json
+.cache/
+
+# tools
+!tools/Starview_Diagnostic_Tool.bat
+!tools/VectorIconExtractor/pack_icons.py
+!tools/convert_app_strings.py
+
+# Local salvage files
+Local-Files/
+
+# Plugins and AI Models (Downloaded on-demand, not stored in repo)
+plugins/*.svx
+plugins/*.dll
+plugins/temp_models.zip
+
+third_party/onnxruntime/
+
+# fetched by scripts/fetch-libwebm.sh
+third_party/libwebm/

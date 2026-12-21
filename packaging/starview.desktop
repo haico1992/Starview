@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Starview
+GenericName=Image Viewer
+Comment=Ultra fast image viewer, with HDR and RAW support
+Exec=starview %f
+TryExec=starview
+Icon=starview
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/x-dcraw;image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-canon-crw;image/x-fuji-raf;image/x-nikon-nef;image/x-nikon-nrw;image/x-olympus-orf;image/x-panasonic-rw2;image/x-pentax-pef;image/x-sony-arw;image/x-sony-srf;image/x-sony-sr2;image/x-kodak-dcr;image/x-kodak-kdc;image/x-minolta-mrw;image/x-samsung-srw;image/x-sigma-x3f;image/jpeg;image/png;image/apng;image/bmp;image/gif;image/webp;image/avif;image/jxl;image/tiff;image/heif;image/heic;image/x-icon;image/vnd.microsoft.icon;image/qoi;image/x-tga;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;image/x-portable-anymap;image/vnd.wap.wbmp;
+StartupNotify=true
+StartupWMClass=starview
