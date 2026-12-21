@@ -1,0 +1,86 @@
+# Maintainer: Hameln Nguyen <light.elf.vn@gmail.com>
+# Arch/CachyOS PKGBUILD for Starview (Linux port of the QuickView hard fork).
+#
+# Sources: the GitHub archive of the release commit, plus the two vendored
+# third-party bits that Arch does not package (Wuffs single-file C at the
+# submodule pin, libwebm 1.0.0.32) — all pinned by sha256sums.
+
+pkgname=starview
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Ultra fast image viewer, with HDR and RAW support"
+arch=('x86_64')
+url="https://github.com/haico1992/Starview"
+license=('GPL-3.0-or-later')
+depends=(
+    'glibc'
+    'gcc-libs'
+    'sdl3'
+    'freetype2'
+    'libjpeg-turbo'
+    'libwebp'
+    'libavif'
+    'libheif'
+    'libjxl'
+    'libraw'
+    'libyuv'
+    'libvpx'
+    'dav1d'
+    'highway'
+    'lcms2'
+    'zlib'
+    'vulkan-icd-loader'
+    'wayland'
+    'libxkbcommon'
+)
+makedepends=('cmake' 'ninja' 'gcc' 'pkgconf' 'shaderc' 'wayland')
+_commit=e3709153fef81e15d655a2e5f078779abcbc9ff0
+_wuffspin=3f03a885b4aedf236fa52e8cb94baf3fa2ef9a24
+_libwebmver=1.0.0.32
+
+optdepends=('libkscreen: read HDR display brightness from KDE Plasma (kscreen-doctor)')
+source=(
+    "$pkgname-$pkgver.tar.gz::https://github.com/haico1992/Starview/archive/$_commit.tar.gz"
+    "wuffs-v0.4.c::https://raw.githubusercontent.com/google/wuffs/$_wuffspin/release/c/wuffs-v0.4.c"
+    "wuffs-LICENSE::https://raw.githubusercontent.com/google/wuffs/$_wuffspin/LICENSE"
+    "wuffs-LICENSE-APACHE::https://raw.githubusercontent.com/google/wuffs/$_wuffspin/LICENSE-APACHE"
+    "wuffs-LICENSE-MIT::https://raw.githubusercontent.com/google/wuffs/$_wuffspin/LICENSE-MIT"
+    "libwebm-$_libwebmver.tar.gz::https://github.com/webmproject/libwebm/archive/refs/tags/libwebm-$_libwebmver.tar.gz"
+)
+sha256sums=(
+    '793c7bd24f86a4819c15a19eae7f9f851467c1c3656758a3e4ec4c33db64b747'
+    '51d2f73b757adfab105386fd3641aebd69dabc3a19126d5e060b6996ede94714'
+    'f8ac2c75e7f629a87565c80d61ff9fe5aa15cdea0bda997d52a4dc13fdbd19cb'
+    '0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594'
+    'bb811a4b485eac3caeb8bdc58bbafb355fbcb6116010a7ea9179e5c70b0bc878'
+    '7fd5e085bda9f8031cf2ad2a1e52d9b7b29cba9c0b96ad2ce794ce89e4249eb8'
+)
+
+build() {
+    cd "Starview-$_commit"
+    # Vendored third-party sources that Arch does not package.
+    mkdir -p third_party/wuffs/release/c third_party/libwebm
+    install -m644 "$srcdir/wuffs-v0.4.c" third_party/wuffs/release/c/wuffs-v0.4.c
+    install -m644 "$srcdir/wuffs-LICENSE" third_party/wuffs/LICENSE
+    install -m644 "$srcdir/wuffs-LICENSE-APACHE" third_party/wuffs/LICENSE-APACHE
+    install -m644 "$srcdir/wuffs-LICENSE-MIT" third_party/wuffs/LICENSE-MIT
+    cp -a "$srcdir/libwebm-libwebm-$_libwebmver/." third_party/libwebm/
+
+    cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+        -DSV_SHADER_DIR=shaders
+    cmake --build build -j"$(nproc)"
+}
+
+check() {
+    # Headless platform-shim tests (settings, IPC, trash, MIME, sorting).
+    cd "Starview-$_commit"
+    ./build/sv-shims-test
+}
+
+package() {
+    cd "Starview-$_commit"
+    DESTDIR="$pkgdir" cmake --install build
+}
