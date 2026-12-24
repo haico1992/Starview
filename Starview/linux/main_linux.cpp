@@ -28,6 +28,7 @@
 #include "sv_single_instance.h"
 #include "ui_overlay.h"
 #include "wl_activation.h"
+#include "exif.h"
 #include "AnimationDecoder.h"
 
 #include <SDL3/SDL.h>
@@ -38,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -727,6 +729,94 @@ int main(int argc, char** argv) {
         }
     };
 
+    // Build the EXIF dialog rows from the loader metadata (plus a direct
+    // easyexif parse as a fallback for JPEGs when the loader left it empty).
+    auto openExifDialog = [&]() {
+        st.exifRows.clear();
+        auto add = [&](const char* k, const std::string& v) {
+            if (!v.empty()) st.exifRows.emplace_back(k, v);
+        };
+        easyexif::EXIFInfo ex;
+        bool haveExif = false;
+        if (!currentPath.empty()) {
+            std::ifstream f(fs::path(currentPath), std::ios::binary);
+            if (f) {
+                std::vector<char> buf((std::istreambuf_iterator<char>(f)),
+                                      std::istreambuf_iterator<char>());
+                if (ex.parseFrom(reinterpret_cast<const unsigned char*>(buf.data()),
+                                 static_cast<unsigned>(buf.size())) == 0)
+                    haveExif = true;
+            }
+        }
+        auto u = [](const std::wstring& w) -> std::string {
+            return w.empty() ? std::string() : WideToUtf8(w);
+        };
+        auto w2s = [](const std::string& s) { return s; };
+        add("File", WideToUtf8(fs::path(currentPath).filename().wstring()));
+        add("Format", u(meta.Format));
+        if (meta.FormatDetails.size()) add("Details", u(meta.FormatDetails));
+        if (meta.Width > 0 && meta.Height > 0) {
+            char db[48];
+            std::snprintf(db, sizeof db, "%u \xC3\x97 %u", meta.Width, meta.Height);
+            add("Dimensions", db);
+        }
+        if (meta.FileSize > 0) add("File size", UnitSize(meta.FileSize));
+        if (haveExif) {
+            add("Camera", w2s(ex.Make) + (ex.Make.empty() || ex.Model.empty() ? "" : " ") + w2s(ex.Model));
+            add("Lens", ex.LensInfo.Model);
+            add("Date taken", ex.DateTimeOriginal.empty() ? ex.DateTime : ex.DateTimeOriginal);
+            if (ex.ISOSpeedRatings > 0) add("ISO", std::to_string(ex.ISOSpeedRatings));
+            if (ex.ExposureTime > 0.0) {
+                char b[32];
+                if (ex.ExposureTime >= 1.0) std::snprintf(b, sizeof b, "%.1f s", ex.ExposureTime);
+                else std::snprintf(b, sizeof b, "1/%d s", static_cast<int>(std::lround(1.0 / ex.ExposureTime)));
+                add("Shutter", b);
+            }
+            if (ex.FNumber > 0.0) {
+                char b[32]; std::snprintf(b, sizeof b, "f/%.1f", ex.FNumber); add("Aperture", b);
+            }
+            if (ex.FocalLength > 0.0) {
+                char b[48]; std::snprintf(b, sizeof b, "%.0f mm", ex.FocalLength); add("Focal length", b);
+            }
+            if (std::fabs(ex.ExposureBiasValue) > 0.001) {
+                char b[32]; std::snprintf(b, sizeof b, "%+.1f EV", ex.ExposureBiasValue); add("Exposure bias", b);
+            }
+            if (ex.Flash) add("Flash", (ex.Flash & 1) ? "On" : "Off");
+            if (ex.ColorSpace == 1) add("Color space", "sRGB");
+            else if (ex.ColorSpace == 2) add("Color space", "Adobe RGB");
+            add("Software", ex.Software);
+            if (ex.Orientation > 0) add("Orientation", std::to_string(ex.Orientation));
+            if (ex.GeoLocation.Latitude != 0 || ex.GeoLocation.Longitude != 0) {
+                char b[64];
+                std::snprintf(b, sizeof b, "%.6f, %.6f", ex.GeoLocation.Latitude, ex.GeoLocation.Longitude);
+                add("GPS", b);
+            }
+        } else {
+            // Formats the direct JPEG-only parser cannot read: use the loader's
+            // metadata (RAW / JXL / HEIF / WebP fill these via their decoders).
+            if (!meta.Make.empty() || !meta.Model.empty())
+                add("Camera", (u(meta.Make) + " " + u(meta.Model)));
+            add("Lens", u(meta.Lens));
+            add("Date taken", u(meta.Date));
+            add("ISO", u(meta.ISO));
+            add("Shutter", u(meta.Shutter));
+            add("Aperture", u(meta.Aperture));
+            add("Focal length", u(meta.Focal));
+            add("Exposure bias", u(meta.ExposureBias));
+            add("Flash", u(meta.Flash));
+            add("Software", u(meta.Software));
+            add("Color space", u(meta.ColorSpace));
+            add("Orientation", meta.ExifOrientation > 0 ? std::to_string(meta.ExifOrientation) : "");
+            if (meta.HasGPS) {
+                char b[64];
+                std::snprintf(b, sizeof b, "%.6f, %.6f", meta.Latitude, meta.Longitude);
+                add("GPS", b);
+            }
+        }
+        st.exifOpen = true;
+        overlay.SetDirty();
+    };
+
     auto pushOverlay = [&]() {
         if (overlay.Render(overlayInfo(), st, 0, 0)) {
             presenter.UploadOverlay(overlay.Pixels(), overlay.Width(), overlay.Height());
@@ -1180,6 +1270,8 @@ int main(int argc, char** argv) {
         {"click right edge (next image)", svui::Hit::NavNext, 0, SDL_KMOD_NONE},
         {"right-click (context menu)", svui::Hit::None, 0, SDL_KMOD_NONE, nullptr,
          SDL_BUTTON_RIGHT},
+        {"click Show EXIF info", svui::Hit::MenuExif, 0, SDL_KMOD_NONE},
+        {"close EXIF info", svui::Hit::AboutOk, 0, SDL_KMOD_NONE},
     };
     size_t selftestStep = 0;
     int selftestFrames = 0;
@@ -1484,6 +1576,11 @@ int main(int argc, char** argv) {
                                 overlay.SetDirty();
                                 break;
                             case svui::Hit::SettingsBackdrop:
+                                if (st.exifOpen) {
+                                    st.exifOpen = false;
+                                    overlay.SetDirty();
+                                    break;
+                                }
                                 if (st.firstRun) {
                                     svmime::MarkAssociationsApplied();
                                     st.firstRun = false;
@@ -1549,6 +1646,7 @@ int main(int argc, char** argv) {
                                 overlay.SetDirty(); break;
                             case svui::Hit::AboutOk:
                                 st.aboutOpen = false;
+                                st.exifOpen = false;
                                 overlay.SetDirty(); break;
                             case svui::Hit::PlayPause:
                                 if (animator) {
@@ -1598,6 +1696,10 @@ int main(int argc, char** argv) {
                                 svfileops::RevealInFileManager(currentPath);
                                 menuOpen = false;
                                 overlay.SetDirty();
+                                break;
+                            case svui::Hit::MenuExif:
+                                menuOpen = false;
+                                openExifDialog();
                                 break;
                             case svui::Hit::MenuRename:
                                 menuOpen = false;
@@ -1750,6 +1852,14 @@ int main(int argc, char** argv) {
                     if (menuOpen && key == SDLK_ESCAPE) {
                         menuOpen = false;
                         overlay.SetDirty();
+                        break;
+                    }
+                    if (st.exifOpen) {
+                        // The EXIF dialog is modal: Esc / Enter / Space close it.
+                        if (key == SDLK_ESCAPE || key == SDLK_RETURN || key == SDLK_SPACE) {
+                            st.exifOpen = false;
+                            overlay.SetDirty();
+                        }
                         break;
                     }
                     if (key == SDLK_ESCAPE) {

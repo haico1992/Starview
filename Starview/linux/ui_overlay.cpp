@@ -442,6 +442,7 @@ void Overlay::DrawMenu(Canvas& c, const OverlayInfo& info, const Settings& st) {
         {"Open with...", Hit::MenuOpen, ""},
         {"Copy path", Hit::MenuCopyPath, "Ctrl+Shift+C"},
         {"Show in file manager", Hit::MenuReveal, ""},
+        {"Show EXIF info", Hit::MenuExif, ""},
         {"Rename", Hit::MenuRename, "R"},
         {"Delete", Hit::MenuDelete, "Del"},
         {"Settings", Hit::MenuSettings, "Ctrl+,"},
@@ -479,6 +480,69 @@ void Overlay::DrawMenu(Canvas& c, const OverlayInfo& info, const Settings& st) {
         AddRow(items[i].hit, mx + 5 * s, ry, mw - 10 * s, rowH);
         ry += rowH;
     }
+}
+
+// ============================================================================
+// EXIF info dialog (context menu > Show EXIF info)
+// ============================================================================
+void Overlay::DrawExif(Canvas& c, const Settings& st) {
+    const float s = scale_;
+    const Palette pal = MakePalette(st.lightTheme);
+    const float pw = std::min(520 * s, w_ - 48 * s);
+    const float padX = 24 * s;
+    const float titleH = 50 * s;
+    const float rowH = 24 * s;
+    const float footerH = 52 * s;
+    const float keyW = 150 * s;
+
+    const int n = static_cast<int>(st.exifRows.size());
+    // Fit inside the window; long lists are truncated to the visible rows.
+    const float avail = h_ - 24 * s;
+    const float maxRows = std::max(1, static_cast<int>((avail - titleH - footerH - 16 * s) / rowH));
+    const int rows = std::min(n, static_cast<int>(maxRows));
+    const float ph = titleH + rows * rowH + footerH + 10 * s;
+    const float px = (w_ - pw) * 0.5f;
+    const float y = std::max(12 * s, (h_ - ph) * 0.5f);
+
+    c.FillRoundRect(px, y + 5 * s, pw, ph, 14 * s, WithAlpha(pal.shadow, 100));
+    c.FillRoundRect(px, y, pw, ph, 14 * s, pal.panelBg);
+    c.StrokeRoundRect(px, y, pw, ph, 14 * s, 1.0f, pal.panelBorder);
+
+    c.DrawText(px + padX, y + 34 * s, "EXIF info", 17 * s, pal.text, true);
+
+    float ry = y + titleH;
+    if (n == 0) {
+        c.DrawText(px + padX, ry + rowH * 0.5f + 4 * s, "No EXIF metadata in this file.",
+                   12.5f * s, pal.textDim, false);
+    }
+    for (int i = 0; i < rows; ++i) {
+        const std::string& k = st.exifRows[static_cast<size_t>(i)].first;
+        std::string v = st.exifRows[static_cast<size_t>(i)].second;
+        c.DrawText(px + padX, ry + rowH * 0.5f + 4 * s, k, 11.5f * s, pal.textDim, false);
+        // Truncate the value to the remaining width (UTF-8 aware).
+        const float maxW = pw - padX - keyW - padX;
+        while (!v.empty() && c.TextWidth(v, 12.5f * s, false) > maxW) {
+            v.pop_back();
+            while (!v.empty() && (static_cast<unsigned char>(v.back()) & 0xC0) == 0x80) v.pop_back();
+        }
+        c.DrawText(px + padX + keyW, ry + rowH * 0.5f + 4 * s, v, 12.5f * s, pal.text, false);
+        ry += rowH;
+    }
+    if (rows < n) {
+        c.DrawText(px + padX, ry + rowH * 0.5f + 4 * s,
+                   "... " + std::to_string(n - rows) + " more", 11.5f * s, pal.textDim, false);
+    }
+
+    // Close button.
+    const float bw = 96 * s, bh = 32 * s;
+    const float bx = px + (pw - bw) * 0.5f;
+    const float by = y + ph - bh - 12 * s;
+    c.FillRoundRect(bx, by, bw, bh, 7 * s,
+                    hover_ == Hit::AboutOk ? Mix(pal.accent, Rgb(0xFFFFFF), 0.15f)
+                                           : pal.accent);
+    c.DrawTextCentered(bx + bw * 0.5f, by + bh * 0.5f + 4.5f * s, "Close", 12.5f * s,
+                       pal.onAccent, false);
+    AddRow(Hit::AboutOk, bx, by, bw, bh);
 }
 
 // ============================================================================
@@ -699,13 +763,15 @@ bool Overlay::MouseInChromeZone(float x, float y) const {
         if (x >= px - pad && x < px + pillW + pad && y >= py - pad && y < py + pillH + pad)
             return true;
     }
-    // Info bar.
+    // Info bar: its own area plus the strip along the bottom edge, so the
+    // chrome also pops up when the pointer just reaches the bottom border.
     if (infoBarW_ > 0 && infoBarH_ > 0) {
         const float pad = 4 * scale_;
         if (x >= infoBarX_ - pad && x < infoBarX_ + infoBarW_ + pad &&
             y >= infoBarY_ - pad && y < infoBarY_ + infoBarH_ + pad)
             return true;
     }
+    if (y >= static_cast<float>(h_) - 24.0f * scale_) return true;
     return false;
 }
 
@@ -745,6 +811,14 @@ bool Overlay::Render(const OverlayInfo& info, const Settings& st, float windowW,
     }
     if (info.renaming) DrawRename(canvas_, info, st);
     if (info.menuOpen) DrawMenu(canvas_, info, st);
+
+    if (st.exifOpen) {
+        // Dim backdrop + modal dialog (context menu > Show EXIF info).
+        canvas_.FillRect(0, 0, static_cast<float>(w_), static_cast<float>(h_), pal.dim);
+        AddRow(Hit::SettingsBackdrop, 0, 0, static_cast<float>(w_), static_cast<float>(h_));
+        DrawExif(canvas_, st);
+        return true;
+    }
 
     if (st.firstRun) {
         // Dim backdrop + modal dialog.

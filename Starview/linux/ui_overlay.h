@@ -9,6 +9,7 @@
 #include "ui_canvas.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace svui {
@@ -66,6 +67,7 @@ enum class Hit {
     MenuReveal,
     MenuRename,
     MenuDelete,
+    MenuExif,
     MenuSettings,
     MenuExit,
 };
@@ -89,6 +91,9 @@ struct Settings {
     bool settingsOpen = false; // settings modal visible
     bool helpOpen = false;     // keyboard shortcuts page (from settings "?")
     bool aboutOpen = false;    // about dialog
+    bool exifOpen = false;     // EXIF info dialog (context menu)
+    // EXIF key/value rows for the dialog, filled when it is opened
+    std::vector<std::pair<std::string, std::string>> exifRows;
     bool firstRun = false;     // first-run welcome dialog (offered once)
     std::string defaultViewerResult; // transient status line (settings row)
     bool showPlaybackControls = true;
@@ -198,6 +203,7 @@ private:
                       float cx, float y);
     void DrawRename(Canvas& c, const OverlayInfo& info, const Settings& st);
     void DrawMenu(Canvas& c, const OverlayInfo& info, const Settings& st);
+    void DrawExif(Canvas& c, const Settings& st);
     void DrawHelp(Canvas& c, const Settings& st);
     void DrawAbout(Canvas& c, const Settings& st);
     void DrawFirstRun(Canvas& c, const Settings& st);
