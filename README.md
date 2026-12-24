@@ -59,6 +59,13 @@ decodes, the zoom slot shows `Loading NN%` and a progress bar appears at the
 bottom. Animations get playback controls above the info bar: previous frame,
 play / pause, next frame, a seek bar and the frame counter.
 
+The window is **borderless**: the top-right corner carries a small control pill
+with minimise, maximise/restore and close, and the window moves by dragging
+anywhere on the top strip (or the pill's own padding); the outer edges resize.
+In **fullscreen**, the info bar and the control pill are hidden — hover the
+pointer over the area where the bar or the pill sits and they appear; move the
+pointer away and they hide again.
+
 **Rename** (R) opens a box near the bottom of the window with the name selected
 up to the extension.
 
@@ -107,6 +114,7 @@ and the QuickView fork credit.
 | Maximize goes full screen | The maximize button goes straight to fullscreen and restore goes back to a window. |
 | Allow zoom past window | Allow zooming out below fit-to-window. |
 | Allow multiple instances | Off (default): one window; a second launch reuses it. On: each launch is its own window. |
+| Always on top | Keep the window above other windows. |
 | Set as default image viewer | Registers Starview for its image types in `~/.config/mimeapps.list` (the first-run welcome offers the same). |
 | About Starview | Version, author, license, fork credit. |
 
@@ -126,6 +134,7 @@ ResizeWindowOnBrowseZoom=0  ; 1 = fit window to each image on browse
 MaximizeIsFullscreen=0      ; 1 = maximize goes fullscreen
 AllowZoomPastWindow=0       ; 1 = allow zooming out below fit-to-window
 AllowMultipleInstances=0    ; 1 = every launch opens a new window
+AlwaysOnTop=0               ; 1 = keep the window above other windows
 
 [Graphics]
 GpuPreference=auto          ; auto | amd | nvidia (vendor name)

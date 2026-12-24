@@ -78,30 +78,41 @@ void Overlay::SetMouse(float x, float y) {
 }
 
 // ============================================================================
-// Window controls (top-right pill)
+// Window controls: a compact pill in the top-right corner.
+//   ⋯ background = drag handle (Hit::ControlBar), buttons = min / max / close.
+// Shown when the window is not fullscreen (or in fullscreen while the chrome
+// is revealed: pointer moved / screen tapped).
 // ============================================================================
-void Overlay::DrawWindowControls(Canvas& c, bool hm, bool hx, bool hc) {
+void Overlay::DrawWindowControls(Canvas& c, const OverlayInfo& info, const Settings& st) {
     const float s = scale_;
     const float bw = 34 * s, bh = 26 * s;
-    const float pad = 10 * s;
-    const float pillW = bw * 3 + pad * 2, pillH = bh + pad * 2;
+    const float pad = 6 * s;
+    const float gap = 2 * s;
+    const float pillW = bw * 3 + gap * 2 + pad * 2, pillH = bh + pad * 2;
     const float px = w_ - pillW - 12 * s, py = 12 * s;
-    const Palette pal = MakePalette(false); // controls are always on a dark pill
+    // Light theme -> light glass pill with dark glyphs; dark theme -> dark.
+    const Palette pal = MakePalette(st.lightTheme);
+    c.FillRoundRect(px + 1 * s, py + 2 * s, pillW, pillH, pillH * 0.5f, WithAlpha(pal.shadow, 45));
     c.FillRoundRect(px, py, pillW, pillH, pillH * 0.5f, pal.pillBg);
     c.StrokeRoundRect(px, py, pillW, pillH, pillH * 0.5f, 1.0f, pal.pillBorder);
 
-    auto btn = [&](int idx, bool hov, Hit hit, int icon) {
-        const float bx = px + pad + idx * bw, by = py + pad;
+    auto btn = [&](int idx, Hit hit, int icon) {
+        const float bx = px + pad + idx * (bw + gap), by = py + pad;
         const float cx = bx + bw * 0.5f, cy = by + bh * 0.5f;
+        const bool hov = hover_ == hit;
         Color fg = pal.pillIcon;
         if (hov) {
             Color hi = (hit == Hit::WindowClose) ? Rgb(0xE5484D) : pal.hover;
-            c.FillRoundRect(bx, by, bw, bh, bh * 0.4f, hi);
+            c.FillRoundRect(bx, by, bw, bh, bh * 0.45f, hi);
             if (hit == Hit::WindowClose) fg = Rgb(0xFFFFFF);
         }
         const float sz = 4.5f * s;
         if (icon == 0) { // minimize
             c.Line(cx - sz, cy + sz * 0.4f, cx + sz, cy + sz * 0.4f, 1.4f * s, fg);
+        } else if (icon == 1 && maximized) { // restore: two offset squares
+            c.StrokeRoundRect(cx - sz + 1.5f * s, cy - sz - 1.5f * s, sz * 2, sz * 2,
+                              1.2f * s, 1.3f * s, fg);
+            c.FillRect(cx - sz, cy - sz + 1.5f * s, sz * 2, 1.2f * s, fg);
         } else if (icon == 1) { // maximize
             c.StrokeRoundRect(cx - sz, cy - sz, sz * 2, sz * 2, 1.2f * s, 1.4f * s, fg);
         } else { // close
@@ -109,22 +120,26 @@ void Overlay::DrawWindowControls(Canvas& c, bool hm, bool hx, bool hc) {
             c.Line(cx + sz - 0.5f, cy - sz + 0.5f, cx - sz + 0.5f, cy + sz - 0.5f, 1.4f * s, fg);
         }
     };
-    btn(0, hm, Hit::WindowMinimize, 0);
-    btn(1, hx, Hit::WindowMaximize, 1);
-    btn(2, hc, Hit::WindowClose, 2);
+    btn(0, Hit::WindowMinimize, 0);
+    btn(1, Hit::WindowMaximize, 1);
+    btn(2, Hit::WindowClose, 2);
+
+    // The pill background is a drag handle (registered first so the buttons win).
+    AddRow(Hit::ControlBar, px, py, pillW, pillH);
     AddRow(Hit::WindowMinimize, px + pad, py + pad, bw, bh);
-    AddRow(Hit::WindowMaximize, px + pad + bw, py + pad, bw, bh);
-    AddRow(Hit::WindowClose, px + pad + bw * 2, py + pad, bw, bh);
+    AddRow(Hit::WindowMaximize, px + pad + (bw + gap), py + pad, bw, bh);
+    AddRow(Hit::WindowClose, px + pad + (bw + gap) * 2, py + pad, bw, bh);
 }
 
 // ============================================================================
 // Info bar (floating pill or docked strip)
 // ============================================================================
-void Overlay::DrawInfoBar(Canvas& c, const OverlayInfo& info, const Settings& st) {
+// Geometry of the info bar in canvas pixels. Kept separate from the drawing so
+// the fullscreen chrome hover zone knows where the (hidden) bar is.
+void Overlay::MeasureInfoBar(Canvas& c, const OverlayInfo& info, const Settings& st) {
     const float s = scale_;
     const float pt = std::clamp(st.infoBarFontPt, 10, 24) * s;
     const float lineH = pt * 1.35f;
-    const Palette pal = MakePalette(st.lightTheme);
 
     const std::string meta = [&] {
         std::string m;
@@ -162,13 +177,70 @@ void Overlay::DrawInfoBar(Canvas& c, const OverlayInfo& info, const Settings& st
     const float padX = 18 * s, padY = 10 * s;
     const float bw = std::max(nameW, metaW) + padX * 2;
     const float bh = lineH * 2 + padY * 2;
+    infoBarW_ = bw;
     infoBarH_ = bh;
 
     if ((st.infoBarCorner & 7) == 4) {
         // Solid strip flush with the bottom edge.
+        infoBarX_ = 0;
+        infoBarY_ = h_ - bh;
+    } else {
+        // Floating pill: anchored to the configured corner.
+        const float margin = 26 * s;
+        const int corner = st.infoBarCorner & 3;
+        const bool right = (corner == 1 || corner == 3);
+        const bool top = (corner == 2 || corner == 3);
+        infoBarX_ = right ? (w_ - bw - margin) : margin;
+        infoBarY_ = top ? margin : (h_ - bh - margin);
+    }
+    infoBarTop_ = infoBarY_;
+    infoBarBottom_ = infoBarY_ + bh;
+}
+
+void Overlay::DrawInfoBar(Canvas& c, const OverlayInfo& info, const Settings& st) {
+    const float s = scale_;
+    const float pt = std::clamp(st.infoBarFontPt, 10, 24) * s;
+    const float lineH = pt * 1.35f;
+    const Palette pal = MakePalette(st.lightTheme);
+
+    MeasureInfoBar(c, info, st);
+    const float bw = infoBarW_, bh = infoBarH_;
+    const float padX = 18 * s, padY = 10 * s;
+
+    const std::string meta = [&] {
+        std::string m;
+        auto add = [&](const std::string& v) {
+            if (v.empty()) return;
+            if (!m.empty()) m += "  \xC2\xB7  ";
+            m += v;
+        };
+        add(info.position);
+        add(info.dimensions);
+        add(info.fileSize);
+        add(info.zoom);
+        if (info.gainMapSplit) add("A/B: JPEG | +gain map");
+        return m;
+    }();
+
+    // Loading suffix, built once so the pill can be sized to fit it.
+    std::string loadLabel;
+    if (info.loading) {
+        if (info.loadProgress >= 0.949f) {
+            // Preview is complete; the full-resolution decode is still running.
+            loadLabel = "Loading\xE2\x80\xA6";
+        } else {
+            char pbuf[32];
+            std::snprintf(pbuf, sizeof pbuf, "Loading %d%%",
+                          static_cast<int>(std::lround(info.loadProgress * 100.0f)));
+            loadLabel = pbuf;
+        }
+    }
+    const std::string metaShown =
+        loadLabel.empty() ? meta : (meta + "  \xC2\xB7  " + loadLabel);
+
+    if ((st.infoBarCorner & 7) == 4) {
+        // Solid strip flush with the bottom edge.
         const float y = h_ - bh;
-        infoBarTop_ = y;
-        infoBarBottom_ = y + bh;
         c.FillRect(0, y, static_cast<float>(w_), bh, WithAlpha(pal.panelBg, 255));
         c.FillRect(0, y, static_cast<float>(w_), 1.0f * s, pal.panelBorder);
         const float cx = w_ * 0.5f;
@@ -186,14 +258,7 @@ void Overlay::DrawInfoBar(Canvas& c, const OverlayInfo& info, const Settings& st
     }
 
     // Floating pill: anchored to the configured corner.
-    const float margin = 26 * s;
-    const int corner = st.infoBarCorner & 3;
-    const bool right = (corner == 1 || corner == 3);
-    const bool top = (corner == 2 || corner == 3);
-    const float x = right ? (w_ - bw - margin) : margin;
-    const float y = top ? margin : (h_ - bh - margin);
-    infoBarTop_ = y;
-    infoBarBottom_ = y + bh;
+    const float x = infoBarX_, y = infoBarY_;
     c.FillRoundRect(x + 0, y + 3 * s, bw, bh, 12 * s, WithAlpha(pal.shadow, 40));
     c.FillRoundRect(x, y, bw, bh, 12 * s, WithAlpha(pal.pillBg, st.lightTheme ? 235 : 210));
     c.StrokeRoundRect(x, y, bw, bh, 12 * s, 1.0f, pal.pillBorder);
@@ -618,6 +683,32 @@ void Overlay::DrawNavZones(Canvas& c, const Settings& st, bool hoverPrev, bool h
     AddRow(Hit::NavNext, static_cast<float>(w_) - zoneW, 0, zoneW, zoneH);
 }
 
+// True when the canvas-space point is over the info bar or the control pill
+// area. In fullscreen, hovering here is what reveals the chrome.
+bool Overlay::MouseInChromeZone(float x, float y) const {
+    // Control pill: top-right (same geometry as DrawWindowControls).
+    {
+        const float s = scale_;
+        const float pillW = svui::ControlPill::kW * s;
+        const float pillH = svui::ControlPill::kH * s;
+        const float m = svui::ControlPill::kMargin * s;
+        const float px = w_ - pillW - m;
+        const float py = m;
+        // Slightly generous around the pill so it is easy to hit when hidden.
+        const float pad = 4 * s;
+        if (x >= px - pad && x < px + pillW + pad && y >= py - pad && y < py + pillH + pad)
+            return true;
+    }
+    // Info bar.
+    if (infoBarW_ > 0 && infoBarH_ > 0) {
+        const float pad = 4 * scale_;
+        if (x >= infoBarX_ - pad && x < infoBarX_ + infoBarW_ + pad &&
+            y >= infoBarY_ - pad && y < infoBarY_ + infoBarH_ + pad)
+            return true;
+    }
+    return false;
+}
+
 bool Overlay::Render(const OverlayInfo& info, const Settings& st, float windowW,
                      float windowH) {
     (void)windowW; (void)windowH;
@@ -633,20 +724,25 @@ bool Overlay::Render(const OverlayInfo& info, const Settings& st, float windowW,
 
     infoBarTop_ = h_ - 90 * s;
     infoBarBottom_ = h_;
+    // Fullscreen: chrome (info bar + control pill) stays hidden until the
+    // pointer hovers over their area (Overlay::chromeRevealed), so the image
+    // gets the whole panel. Measure the info bar even while hidden so the
+    // hover zone is known.
+    const bool chrome = !fullscreen || chromeRevealed;
+    const bool normal = !st.settingsOpen && !st.firstRun && !info.renaming && !info.menuOpen;
+    if (info.hasImage) MeasureInfoBar(canvas_, info, st);
     // Left/right edge navigation (click or touch) — normal viewing only, so
     // dialogs/menus/rename keep their own hit areas.
-    if (!st.settingsOpen && !st.firstRun && !info.renaming && !info.menuOpen &&
-        info.hasImage && info.canNavigate)
+    if (normal && info.hasImage && info.canNavigate)
         DrawNavZones(canvas_, st, hover_ == Hit::NavPrev, hover_ == Hit::NavNext);
-    if (!st.settingsOpen && st.showInfoBar) DrawInfoBar(canvas_, info, st);
-    if (!st.settingsOpen && info.animated && st.showPlaybackControls) {
+    if (normal && chrome && info.hasImage) DrawWindowControls(canvas_, info, st);
+    if (normal && st.showInfoBar && chrome) DrawInfoBar(canvas_, info, st);
+    if (normal && info.animated && st.showPlaybackControls) {
         // Above the info bar when visible, otherwise just above the bottom edge.
-        float py = (st.showInfoBar ? infoBarTop_ : static_cast<float>(h_) - 30 * s) - 48 * s;
-        py = std::max(6.0f * s, py);
-        DrawPlayback(canvas_, info, st, w_ * 0.5f, py);
+        const float py = (st.showInfoBar && chrome ? infoBarTop_
+                                                   : static_cast<float>(h_) - 30 * s) - 48 * s;
+        DrawPlayback(canvas_, info, st, w_ * 0.5f, std::max(6.0f * s, py));
     }
-    // The in-window minimise/maximise/close pill was removed: the desktop's own
-    // window frame handles those, and double-click toggles fullscreen.
     if (info.renaming) DrawRename(canvas_, info, st);
     if (info.menuOpen) DrawMenu(canvas_, info, st);
 
@@ -678,7 +774,7 @@ bool Overlay::Render(const OverlayInfo& info, const Settings& st, float windowW,
         const float padX = 26 * s;
         const float titleH = 54 * s;
         const float tabH = 44 * s;
-        const int nRows = (st.tab == 0) ? 8 : 7;
+        const int nRows = (st.tab == 0) ? 8 : 8;
         const float footerH = 62 * s;
         // Fit the card inside the window: shrink the rows on short windows
         // instead of letting the panel run off the bottom edge.
@@ -864,6 +960,7 @@ bool Overlay::Render(const OverlayInfo& info, const Settings& st, float windowW,
             toggleRow(Hit::RowMaximizeFullscreen, "Maximize goes full screen", st.maximizeIsFullscreen);
             toggleRow(Hit::RowZoomBelow100, "Allow zoom past window", st.allowZoomBelow100);
             toggleRow(Hit::RowAllowMultiInstance, "Allow multiple instances", st.allowMultipleInstances);
+            toggleRow(Hit::RowAlwaysOnTop, "Always on top", st.alwaysOnTop);
 
             // Set as default viewer: a button row (not a toggle).
             Row dr = rowRect(Hit::RowSetDefaultViewer);

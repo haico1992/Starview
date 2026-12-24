@@ -50,6 +50,66 @@ namespace {
 std::chrono::steady_clock::time_point g_t0;
 bool g_trace = false;
 
+// Borderless window hit-test: the top strip of the window (the height of the
+// control pill row) drags the window, the three pill buttons stay clickable
+// for the app, and the outer edge strips resize.
+// SDL calls the callback in window points; the pill geometry is in UI units,
+// which are the same points (the overlay multiplies them by the pixel scale
+// when drawing on the canvas).
+struct HitTestState {
+    float winW = 0.0f;       // window size in points
+    float winH = 0.0f;
+    bool fullscreen = false;   // no window drag in fullscreen
+    bool chromeVisible = true; // fullscreen hides the pill until revealed
+    bool overlayModal = false; // settings/rename/menu: no chrome hits
+};
+HitTestState g_hitState;
+
+SDL_HitTestResult SDLCALL SvHitTest(SDL_Window* /*win*/, const SDL_Point* p, void*) {
+    if (!p || g_hitState.winW <= 0.0f || g_hitState.winH <= 0.0f) return SDL_HITTEST_NORMAL;
+    const float x = static_cast<float>(p->x), y = static_cast<float>(p->y);
+    const float W = g_hitState.winW, H = g_hitState.winH;
+
+    // Edge resize strips come first (6 points).
+    const float e = 6.0f;
+    const bool l = x < e, r = x >= W - e, t = y < e, b = y >= H - e;
+    if (l && t) return SDL_HITTEST_RESIZE_TOPLEFT;
+    if (r && t) return SDL_HITTEST_RESIZE_TOPRIGHT;
+    if (l && b) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+    if (r && b) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+    if (t) return SDL_HITTEST_RESIZE_TOP;
+    if (b) return SDL_HITTEST_RESIZE_BOTTOM;
+    if (l) return SDL_HITTEST_RESIZE_LEFT;
+    if (r) return SDL_HITTEST_RESIZE_RIGHT;
+
+    if (!g_hitState.overlayModal && !g_hitState.fullscreen) {
+        // The pill buttons must receive normal mouse events so the app's own
+        // click handling (minimise / maximise / close) can act on them.
+        if (g_hitState.chromeVisible) {
+            const float w = svui::ControlPill::kW, h = svui::ControlPill::kH;
+            const float margin = svui::ControlPill::kMargin;
+            const float px = W - w - margin, py = margin;
+            if (x >= px && x < px + w && y >= py && y < py + h) {
+                // Buttons sit inside the pill with kPad padding.
+                const float bx = px + svui::ControlPill::kPad;
+                const float by = py + svui::ControlPill::kPad;
+                const float bw = svui::ControlPill::kBtnW, bh = svui::ControlPill::kBtnH;
+                const float gap = svui::ControlPill::kGap;
+                for (int i = 0; i < 3; ++i) {
+                    const float x0 = bx + i * (bw + gap);
+                    if (x >= x0 && x < x0 + bw && y >= by && y < by + bh)
+                        return SDL_HITTEST_NORMAL; // clickable button
+                }
+                return SDL_HITTEST_DRAGGABLE; // pill padding: drag handle
+            }
+        }
+        // Hold anywhere on the top strip to move the window (title-bar-like).
+        if (y < svui::ControlPill::kMargin + svui::ControlPill::kH)
+            return SDL_HITTEST_DRAGGABLE;
+    }
+    return SDL_HITTEST_NORMAL;
+}
+
 void Trace(const char* what) {
     if (!g_trace) return;
     const double ms = std::chrono::duration<double, std::milli>(
@@ -142,6 +202,7 @@ void LoadUiSettings(svui::Settings& st) {
         svini::GetInt(L"View", L"AllowZoomPastWindow",
                       svini::GetInt(L"View", L"AllowZoomBelow100", 0)) != 0;
     st.allowMultipleInstances = svini::GetInt(L"View", L"AllowMultipleInstances", 0) != 0;
+    st.alwaysOnTop = svini::GetInt(L"View", L"AlwaysOnTop", 0) != 0;
     std::wstring gpu;
     svini::GetString(L"Graphics", L"GpuPreference", L"auto", gpu);
     st.gpuPreference = WideToUtf8(gpu);
@@ -161,6 +222,7 @@ void SaveUiSettings(const svui::Settings& st) {
     svini::Write(L"View", L"MaximizeIsFullscreen", st.maximizeIsFullscreen ? L"1" : L"0");
     svini::Write(L"View", L"AllowZoomPastWindow", st.allowZoomBelow100 ? L"1" : L"0");
     svini::Write(L"View", L"AllowMultipleInstances", st.allowMultipleInstances ? L"1" : L"0");
+    svini::Write(L"View", L"AlwaysOnTop", st.alwaysOnTop ? L"1" : L"0");
     svini::Write(L"Graphics", L"GpuPreference", Utf8ToWide(st.gpuPreference));
 }
 
@@ -411,7 +473,8 @@ int main(int argc, char** argv) {
     }
 
     SDL_Window* window = SDL_CreateWindow("Starview", winW, winH,
-                                          SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+                                          SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                              SDL_WINDOW_BORDERLESS);
     if (!window) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
@@ -422,6 +485,12 @@ int main(int argc, char** argv) {
         g_selftestNoPersist = true;
     }
     Trace("window created");
+
+    // Borderless window: the overlay's top-right pill doubles as the drag
+    // handle, the window's edge strips resize. The hit test is installed
+    // right after creation (before the first present) so the titlebar-less
+    // window is still movable from the start.
+    SDL_SetWindowHitTest(window, SvHitTest, nullptr);
 
     svgpu::Presenter presenter;
     if (!presenter.Init(window, false)) {
@@ -448,6 +517,7 @@ int main(int argc, char** argv) {
     // --- UI state ----------------------------------------------------------
     svui::Settings st;
     LoadUiSettings(st);
+    if (st.alwaysOnTop) SDL_SetWindowAlwaysOnTop(window, true);
     // First-run welcome: offered once, right after installation (recorded in
     // the ini so it never appears again). Skipped by --selftest, which drives
     // its own step list.
@@ -619,6 +689,39 @@ int main(int argc, char** argv) {
         info.gainMapSplit = presenter.GainMapSplit() && presenter.HasGainMap();
         info.hasImage = true;
         return info;
+    };
+
+    // --- fullscreen chrome state ------------------------------------------
+    // Fullscreen hides the info bar and the control pill. Moving the pointer
+    // into their area reveals them; moving away hides them again. Windowed
+    // mode always shows the chrome.
+    bool fsState = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    bool maxState = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+    auto refreshChrome = [&]() {
+        const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+        maxState = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+        if (fs != fsState) {
+            fsState = fs;
+            overlay.SetDirty();
+        }
+        const bool revealed = !fsState || overlay.chromeRevealed;
+        if (overlay.fullscreen != fsState || overlay.chromeRevealed != revealed ||
+            overlay.maximized != (maxState || fsState)) {
+            overlay.fullscreen = fsState;
+            overlay.chromeRevealed = revealed;
+            overlay.maximized = maxState || fsState;
+            overlay.SetDirty();
+        }
+    };
+    // Fullscreen: reveal the chrome while the pointer is over the info bar's
+    // or the control pill's area, hide it again when the pointer leaves.
+    auto updateChromeHover = [&](float cx, float cy) {
+        if (!overlay.fullscreen) return;
+        const bool over = overlay.MouseInChromeZone(cx, cy);
+        if (over != overlay.chromeRevealed) {
+            overlay.chromeRevealed = over;
+            overlay.SetDirty();
+        }
     };
 
     auto pushOverlay = [&]() {
@@ -1052,6 +1155,8 @@ int main(int argc, char** argv) {
         {"click Allow zoom past window again", svui::Hit::RowZoomBelow100, 0, SDL_KMOD_NONE},
         {"click Allow multiple instances", svui::Hit::RowAllowMultiInstance, 0, SDL_KMOD_NONE},
         {"click Allow multiple instances again", svui::Hit::RowAllowMultiInstance, 0, SDL_KMOD_NONE},
+        {"click Always on top", svui::Hit::RowAlwaysOnTop, 0, SDL_KMOD_NONE},
+        {"click Always on top again", svui::Hit::RowAlwaysOnTop, 0, SDL_KMOD_NONE},
         {"click Set as default viewer", svui::Hit::RowSetDefaultViewer, 0, SDL_KMOD_NONE},
         {"click About", svui::Hit::RowAbout, 0, SDL_KMOD_NONE},
         {"close About", svui::Hit::AboutOk, 0, SDL_KMOD_NONE},
@@ -1227,10 +1332,27 @@ int main(int argc, char** argv) {
                     presenter.OnHdrStateChanged();
                     overlay.SetDirty();
                     break;
+                case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+                case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+                case SDL_EVENT_WINDOW_MAXIMIZED:
+                case SDL_EVENT_WINDOW_RESTORED:
+                    refreshChrome();
+                    break;
+                case SDL_EVENT_FINGER_DOWN:
+                    // Touch has no hover: a tap does nothing special; the
+                    // chrome is only revealed by the pointer hovering over it.
+                    break;
+                case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+                    if (overlay.fullscreen && overlay.chromeRevealed) {
+                        overlay.chromeRevealed = false;
+                        overlay.SetDirty();
+                    }
+                    break;
                 case SDL_EVENT_MOUSE_MOTION: {
                     const float mx = toCanvasX(ev.motion.x);
                     const float my = toCanvasY(ev.motion.y);
                     overlay.SetMouse(mx, my);
+                    updateChromeHover(mx, my);
                     if (dragging) {
                         panBy(mx - dragLastX, my - dragLastY);
                         dragLastX = mx;
@@ -1244,9 +1366,23 @@ int main(int argc, char** argv) {
                     const float mx = toCanvasX(ev.button.x);
                     const float my = toCanvasY(ev.button.y);
                     overlay.SetMouse(mx, my);
+                    {
+                        // Fullscreen: hovering into the chrome zone reveals it.
+                        // A click that just revealed the chrome is swallowed so
+                        // it does not also pan or toggle fullscreen.
+                        const bool wasChrome = overlay.chromeRevealed;
+                        updateChromeHover(mx, my);
+                        if (overlay.fullscreen && overlay.chromeRevealed && !wasChrome) {
+                            break;
+                        }
+                    }
                     if (ev.button.button == SDL_BUTTON_LEFT) {
                         // Double-click toggles fullscreen (when not on a UI control).
-                        if (ev.button.clicks == 2 && overlay.Test(mx, my) == svui::Hit::None &&
+                        // SDL keeps counting clicks while the user clicks fast at
+                        // the same spot (2, 3, 4, ...): every second click of a
+                        // burst toggles, so repeated clicking keeps working.
+                        if (ev.button.clicks >= 2 && (ev.button.clicks % 2) == 0 &&
+                            overlay.Test(mx, my) == svui::Hit::None &&
                             !st.settingsOpen && !st.firstRun && !renaming && !menuOpen) {
                             const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
                             SDL_SetWindowFullscreen(window, !fs);
@@ -1272,6 +1408,11 @@ int main(int argc, char** argv) {
                             }
                             case svui::Hit::WindowMinimize:
                                 SDL_MinimizeWindow(window);
+                                break;
+                            case svui::Hit::ControlBar:
+                                // The pill background is a window drag handle:
+                                // the compositor moves the window via the hit
+                                // test, so just swallow the click (no pan).
                                 break;
                             case svui::Hit::NavPrev:
                             case svui::Hit::NavNext: {
@@ -1395,6 +1536,10 @@ int main(int argc, char** argv) {
                                 SaveUiSettings(st); overlay.SetDirty(); break;
                             case svui::Hit::RowMaximizeFullscreen:
                                 st.maximizeIsFullscreen = !st.maximizeIsFullscreen;
+                                SaveUiSettings(st); overlay.SetDirty(); break;
+                            case svui::Hit::RowAlwaysOnTop:
+                                st.alwaysOnTop = !st.alwaysOnTop;
+                                SDL_SetWindowAlwaysOnTop(window, st.alwaysOnTop);
                                 SaveUiSettings(st); overlay.SetDirty(); break;
                             case svui::Hit::RowAbout:
                                 st.aboutOpen = true;
@@ -1728,6 +1873,21 @@ int main(int argc, char** argv) {
                              tok.empty() ? " (none)" : "");
             if (!activated) SDL_RaiseWindow(window);
         }
+
+        // Hit-test geometry for the borderless window (window points): the
+        // control pill drags the window while it is on screen, the edges
+        // resize. Keep this in sync with the overlay chrome state.
+        {
+            int pw = 0, ph = 0, lw = 0, lh = 0;
+            SDL_GetWindowSizeInPixels(window, &pw, &ph);
+            SDL_GetWindowSize(window, &lw, &lh);
+            g_hitState.winW = static_cast<float>(lw);
+            g_hitState.winH = static_cast<float>(lh);
+            g_hitState.chromeVisible = !overlay.fullscreen || overlay.chromeRevealed;
+            g_hitState.fullscreen = overlay.fullscreen;
+            g_hitState.overlayModal = st.settingsOpen || st.firstRun || renaming || menuOpen;
+        }
+        refreshChrome();
 
         // --- animation timer ---
         if (animator && animPlaying && SDL_GetTicks() >= animNextTick) {

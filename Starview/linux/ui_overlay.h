@@ -18,6 +18,7 @@ enum class Hit {
     WindowMinimize,
     WindowMaximize,
     WindowClose,
+    ControlBar,     // the top-right control pill's background (drag handle)
     InfoBar,
     SettingsBackdrop,
     SettingsClose,
@@ -38,6 +39,7 @@ enum class Hit {
     RowInfoCornerNext,
     RowZoomBelow100,
     RowAllowMultiInstance,
+    RowAlwaysOnTop,
     RowAbout,
     // about dialog
     AboutOk,
@@ -68,6 +70,16 @@ enum class Hit {
     MenuExit,
 };
 
+// Top-right control pill geometry in UI units (multiplied by the window's
+// pixel scale by the overlay; the in-window hit test uses the same numbers in
+// window points).
+struct ControlPill {
+    static constexpr float kBtnW = 34.0f, kBtnH = 26.0f, kPad = 6.0f, kGap = 2.0f;
+    static constexpr float kMargin = 12.0f;
+    static constexpr float kW = kBtnW * 3 + kGap * 2 + kPad * 2;
+    static constexpr float kH = kBtnH + kPad * 2;
+};
+
 struct GpuOption {
     std::string value; // "auto" | "integrated" | "discrete" | "amd" | "intel" | "nvidia"
     std::string label; // e.g. "AMD Radeon 780M  (integrated)"
@@ -89,6 +101,7 @@ struct Settings {
     bool maximizeIsFullscreen = false; // maximize button -> fullscreen
     bool allowZoomBelow100 = false;    // allow zooming out below 100% (default: no)
     bool allowMultipleInstances = false; // run several windows instead of handing off
+    bool alwaysOnTop = false;  // keep the window above other windows
     std::string gpuPreference = "auto";
     int gpuIndex = 0;            // index into gpuOptions
     std::vector<GpuOption> gpuOptions; // filled once at startup
@@ -136,6 +149,18 @@ public:
 
     bool showControls = true; // hide window control pill (fullscreen w/ pointer away)
 
+    // Fullscreen chrome state (driven by main_linux.cpp):
+    //  - fullscreen: the info bar and the control pill are hidden until the
+    //    pointer hovers over them (chromeRevealed);
+    //  - maximized: the pill's middle button shows a restore glyph.
+    bool fullscreen = false;
+    bool chromeRevealed = true;
+    bool maximized = false;
+
+    // True when the canvas-space point (x, y) is over the info bar's or the
+    // control pill's area. In fullscreen this is what reveals the chrome.
+    bool MouseInChromeZone(float x, float y) const;
+
     // Corner name for the info bar setting (for display in settings).
     static const char* CornerName(int corner); // 0..4 (4 = below the image)
     static constexpr int kInfoBarPositions = 5;
@@ -162,8 +187,12 @@ private:
     void AddRow(Hit hit, float x, float y, float w, float hh) {
         rows_.push_back({hit, x, y, w, hh});
     }
-    void DrawWindowControls(Canvas& c, bool hoverMin, bool hoverMax, bool hoverClose);
+    void DrawWindowControls(Canvas& c, const OverlayInfo& info, const Settings& st);
     void DrawInfoBar(Canvas& c, const OverlayInfo& info, const Settings& st);
+    // Info bar geometry in canvas pixels (computed whether or not it is drawn,
+    // so the fullscreen chrome hover zone works while the bar is hidden).
+    void MeasureInfoBar(Canvas& c, const OverlayInfo& info, const Settings& st);
+    float infoBarX_ = 0, infoBarY_ = 0, infoBarW_ = 0, infoBarH_ = 0;
     void DrawSettings(Canvas& c, const Settings& st, int w, int h);
     void DrawPlayback(Canvas& c, const OverlayInfo& info, const Settings& st,
                       float cx, float y);
@@ -183,8 +212,6 @@ private:
     float mouseX_ = -1, mouseY_ = -1;
     Hit hover_ = Hit::None;
     std::vector<Row> rows_;
-    // cached info bar layout (for docked bar and hover)
-    float infoBarH_ = 0;
 };
 
 } // namespace svui
