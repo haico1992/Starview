@@ -42,6 +42,7 @@ enum class Hit {
     RowZoomBelow100,
     RowAllowMultiInstance,
     RowAlwaysOnTop,
+    RowPrefetchNeighbors,
     RowAbout,
     // about dialog
     AboutOk,
@@ -108,6 +109,7 @@ struct Settings {
     bool allowZoomBelow100 = false;    // allow zooming out below 100% (default: no)
     bool allowMultipleInstances = false; // run several windows instead of handing off
     bool alwaysOnTop = false;  // keep the window above other windows
+    bool prefetchNeighbors = true; // decode the ±2 siblings in the background
     std::string gpuPreference = "auto";
     int gpuIndex = 0;            // index into gpuOptions
     std::vector<GpuOption> gpuOptions; // filled once at startup

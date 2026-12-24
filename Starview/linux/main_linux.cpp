@@ -412,6 +412,8 @@ void LoadUiSettings(svui::Settings& st) {
                       svini::GetInt(L"View", L"AllowZoomBelow100", 0)) != 0;
     st.allowMultipleInstances = svini::GetInt(L"View", L"AllowMultipleInstances", 0) != 0;
     st.alwaysOnTop = svini::GetInt(L"View", L"AlwaysOnTop", 0) != 0;
+    // Neighbour prefetching (prev 2 / next 2); on by default.
+    st.prefetchNeighbors = svini::GetInt(L"View", L"PrefetchNeighbors", 1) != 0;
     std::wstring gpu;
     svini::GetString(L"Graphics", L"GpuPreference", L"auto", gpu);
     st.gpuPreference = WideToUtf8(gpu);
@@ -432,6 +434,7 @@ void SaveUiSettings(const svui::Settings& st) {
     svini::Write(L"View", L"AllowZoomPastWindow", st.allowZoomBelow100 ? L"1" : L"0");
     svini::Write(L"View", L"AllowMultipleInstances", st.allowMultipleInstances ? L"1" : L"0");
     svini::Write(L"View", L"AlwaysOnTop", st.alwaysOnTop ? L"1" : L"0");
+    svini::Write(L"View", L"PrefetchNeighbors", st.prefetchNeighbors ? L"1" : L"0");
     svini::Write(L"Graphics", L"GpuPreference", Utf8ToWide(st.gpuPreference));
 }
 
@@ -842,7 +845,7 @@ int main(int argc, char** argv) {
     // Arm the neighbour prefetcher with the boot image's siblings; it stays
     // on hold until that first frame is on screen (tryTakeFrame releases it).
     prefetch.SetHdrContext(presenter.IsHdrAvailable(), forceHdr);
-    prefetch.SetNeighbors(siblings, siblingIdx);
+    if (st.prefetchNeighbors) prefetch.SetNeighbors(siblings, siblingIdx);
     prefetch.SetHold(true);
 
     auto overlayInfo = [&]() {
@@ -1243,7 +1246,7 @@ int main(int argc, char** argv) {
             // Already decoded: cancel the old decode worker and show it now.
             resetPreviewSink();
             prefetch.SetHold(false);
-            prefetch.SetNeighbors(siblings, siblingIdx);
+            if (st.prefetchNeighbors) prefetch.SetNeighbors(siblings, siblingIdx);
             zoom = 0.0f;
             panX = panY = 0.0f;
             presenter.SetViewTransform(zoom, panX, panY);
@@ -1254,7 +1257,7 @@ int main(int argc, char** argv) {
         // then point it at the new neighbourhood; tryTakeFrame releases it.
         prefetch.SetHold(true);
         prefetch.WaitIdle(); // never decode concurrently with the prefetcher
-        prefetch.SetNeighbors(siblings, siblingIdx);
+        if (st.prefetchNeighbors) prefetch.SetNeighbors(siblings, siblingIdx);
         // HDR-capable formats decode directly in HDR when the display supports
         // it, so no second (SDR) pass delays the colour transition.
         const bool hdrDecode = (forceHdr || (presenter.IsHdrAvailable() &&
@@ -1542,6 +1545,8 @@ int main(int argc, char** argv) {
         {"click Allow multiple instances again", svui::Hit::RowAllowMultiInstance, 0, SDL_KMOD_NONE},
         {"click Always on top", svui::Hit::RowAlwaysOnTop, 0, SDL_KMOD_NONE},
         {"click Always on top again", svui::Hit::RowAlwaysOnTop, 0, SDL_KMOD_NONE},
+        {"click Prefetch neighbouring images", svui::Hit::RowPrefetchNeighbors, 0, SDL_KMOD_NONE},
+        {"click Prefetch neighbouring images again", svui::Hit::RowPrefetchNeighbors, 0, SDL_KMOD_NONE},
         {"click Set as default viewer", svui::Hit::RowSetDefaultViewer, 0, SDL_KMOD_NONE},
         {"click About", svui::Hit::RowAbout, 0, SDL_KMOD_NONE},
         {"close About", svui::Hit::AboutOk, 0, SDL_KMOD_NONE},
@@ -1933,6 +1938,15 @@ int main(int argc, char** argv) {
                             case svui::Hit::RowAlwaysOnTop:
                                 st.alwaysOnTop = !st.alwaysOnTop;
                                 SDL_SetWindowAlwaysOnTop(window, st.alwaysOnTop);
+                                SaveUiSettings(st); overlay.SetDirty(); break;
+                            case svui::Hit::RowPrefetchNeighbors:
+                                st.prefetchNeighbors = !st.prefetchNeighbors;
+                                if (!st.prefetchNeighbors) {
+                                    // Drop cached frames and pause the worker.
+                                    prefetch.SetNeighbors({}, 0, 0);
+                                } else {
+                                    prefetch.SetNeighbors(siblings, siblingIdx);
+                                }
                                 SaveUiSettings(st); overlay.SetDirty(); break;
                             case svui::Hit::RowAbout:
                                 st.aboutOpen = true;

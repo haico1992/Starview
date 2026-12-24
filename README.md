@@ -115,6 +115,7 @@ and the QuickView fork credit.
 | Allow zoom past window | Allow zooming out below fit-to-window. |
 | Allow multiple instances | Off (default): one window; a second launch reuses it. On: each launch is its own window. |
 | Always on top | Keep the window above other windows. |
+| Prefetch neighbouring images | Decode the previous 2 / next 2 images in the folder in the background so arrow-key browsing is instant (on by default). |
 | Set as default image viewer | Registers Starview for its image types in `~/.config/mimeapps.list` (the first-run welcome offers the same). |
 | About Starview | Version, author, license, fork credit. |
 

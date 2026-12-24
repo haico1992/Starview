@@ -830,7 +830,7 @@ bool Overlay::Render(const OverlayInfo& info, const Settings& st, float windowW,
         const float padX = 26 * s;
         const float titleH = 54 * s;
         const float tabH = 44 * s;
-        const int nRows = (st.tab == 0) ? 8 : 8;
+        const int nRows = (st.tab == 0) ? 8 : 9;
         const float footerH = 62 * s;
         // Fit the card inside the window: shrink the rows on short windows
         // instead of letting the panel run off the bottom edge.
@@ -1017,6 +1017,7 @@ bool Overlay::Render(const OverlayInfo& info, const Settings& st, float windowW,
             toggleRow(Hit::RowZoomBelow100, "Allow zoom past window", st.allowZoomBelow100);
             toggleRow(Hit::RowAllowMultiInstance, "Allow multiple instances", st.allowMultipleInstances);
             toggleRow(Hit::RowAlwaysOnTop, "Always on top", st.alwaysOnTop);
+            toggleRow(Hit::RowPrefetchNeighbors, "Prefetch neighbouring images", st.prefetchNeighbors);
 
             // Set as default viewer: a button row (not a toggle).
             Row dr = rowRect(Hit::RowSetDefaultViewer);
