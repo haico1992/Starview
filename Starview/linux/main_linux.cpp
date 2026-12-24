@@ -1232,6 +1232,7 @@ int main(int argc, char** argv) {
 
     auto loadPath = [&](const std::string& path) {
         currentPath = Utf8ToWide(path);
+        frameShown = false; // a new image is pending (set true when uploaded)
         g_loadT0 = std::chrono::steady_clock::now();
         TraceLoad(std::string("load start " +
                               WideToUtf8(fs::path(currentPath).filename().wstring()))
@@ -1501,6 +1502,10 @@ int main(int argc, char** argv) {
     };
 
     bool running = true;
+    // Held-key navigation coalescing: direction (+1 next, -1 prev) and the
+    // tick until which repeats keep the key "held".
+    int navHeldDir = 0;
+    uint64_t navHeldUntil = 0;
     // Trash the current file, then move on to the next sibling (or quit).
     auto trashCurrent = [&]() {
         std::wstring err;
@@ -1529,6 +1534,7 @@ int main(int argc, char** argv) {
         SDL_Keymod mod;
         const char* text = nullptr;
         Uint8 mouseButton = SDL_BUTTON_LEFT;
+        bool keyRepeat = false; // key-down with repeat=1 (held key)
     };
     const SelfTestStep kSteps[] = {
         {"open settings (Ctrl+,)", svui::Hit::None, SDLK_COMMA, SDL_KMOD_CTRL},
@@ -1574,6 +1580,11 @@ int main(int argc, char** argv) {
         {"right-click (context menu)", svui::Hit::None, 0, SDL_KMOD_NONE, nullptr,
          SDL_BUTTON_RIGHT},
         {"click Show EXIF info (toggles panel off)", svui::Hit::MenuExif, 0, SDL_KMOD_NONE},
+        // Held-key repeat: a key-down with repeat=1 must NOT load immediately
+        // (it only arms the coalesce timer; the frame would be re-decoded on
+        // every repeat otherwise).
+        {"press Right (report shows file unchanged)", svui::Hit::None, SDLK_RIGHT, SDL_KMOD_NONE,
+         nullptr, SDL_BUTTON_LEFT, true},
     };
     size_t selftestStep = 0;
     int selftestFrames = 0;
@@ -1614,6 +1625,7 @@ int main(int argc, char** argv) {
             e.key.windowID = winId;
             e.key.key = step.key;
             e.key.mod = step.mod;
+            e.key.repeat = step.keyRepeat;
             SDL_PushEvent(&e);
             e.type = SDL_EVENT_KEY_UP;
             SDL_PushEvent(&e);
@@ -2221,14 +2233,30 @@ int main(int argc, char** argv) {
                     } else if (key == SDLK_LEFT || key == SDLK_PAGEUP ||
                                key == SDLK_RIGHT || key == SDLK_PAGEDOWN ||
                                key == SDLK_A || key == SDLK_D) {
-                        auto list = ListSiblings(fs::path(currentPath));
-                        if (list.size() > 1) {
-                            auto it = std::find(list.begin(), list.end(), fs::path(currentPath));
-                            long idx = it == list.end() ? 0 : (it - list.begin());
-                            const bool next = (key == SDLK_RIGHT || key == SDLK_PAGEDOWN || key == SDLK_D);
-                            idx = (idx + (next ? 1 : -1) + static_cast<long>(list.size())) %
-                                  static_cast<long>(list.size());
-                            loadPath(list[static_cast<size_t>(idx)].string());
+                        // While holding the key, SDL repeats it every ~30 ms.
+                        // Loading on every repeat would cancel each decode
+                        // before it can finish, so skip the repeat: the
+                        // latest step is applied by the coalesce timer below.
+                        const bool repeat = ev.key.repeat;
+                        if (!repeat) {
+                            auto list = ListSiblings(fs::path(currentPath));
+                            if (list.size() > 1) {
+                                auto it = std::find(list.begin(), list.end(),
+                                                    fs::path(currentPath));
+                                long idx = it == list.end() ? 0 : (it - list.begin());
+                                const bool next =
+                                    (key == SDLK_RIGHT || key == SDLK_PAGEDOWN || key == SDLK_D);
+                                idx = (idx + (next ? 1 : -1) +
+                                       static_cast<long>(list.size())) %
+                                      static_cast<long>(list.size());
+                                loadPath(list[static_cast<size_t>(idx)].string());
+                            }
+                        } else {
+                            // Record the direction; the main loop steps at
+                            // whatever pace the frame decode allows.
+                            navHeldDir = (key == SDLK_RIGHT || key == SDLK_PAGEDOWN ||
+                                          key == SDLK_D) ? 1 : -1;
+                            navHeldUntil = SDL_GetTicks() + 120;
                         }
                     } else if (key == SDLK_W || key == SDLK_UP || key == SDLK_PLUS || key == SDLK_EQUALS) {
                         float mx = 0, my = 0;
@@ -2311,6 +2339,31 @@ int main(int argc, char** argv) {
         // --- animation timer ---
         if (animator && animPlaying && SDL_GetTicks() >= animNextTick) {
             animStep(+1);
+        }
+
+        // --- held-key navigation coalescing ---
+        // While an arrow key is held, SDL repeats it every ~30 ms. Each repeat
+        // just refreshes navHeldUntil; here we step once per finished frame
+        // for as long as the repeats keep coming, so the held key browses at
+        // whatever pace decoding allows instead of cancelling every decode
+        // mid-flight. 120 ms with no repeat means the key was released.
+        if (navHeldDir != 0) {
+            const uint64_t now = SDL_GetTicks();
+            if (now > navHeldUntil) {
+                navHeldDir = 0; // key released
+            } else if (frameShown) {
+                const int dir = navHeldDir;
+                auto list = ListSiblings(fs::path(currentPath));
+                if (list.size() > 1) {
+                    auto it = std::find(list.begin(), list.end(), fs::path(currentPath));
+                    long idx = it == list.end() ? 0 : (it - list.begin());
+                    idx = (idx + dir + static_cast<long>(list.size())) %
+                          static_cast<long>(list.size());
+                    loadPath(list[static_cast<size_t>(idx)].string());
+                } else {
+                    navHeldDir = 0;
+                }
+            }
         }
 
         tryTakeFrame();
