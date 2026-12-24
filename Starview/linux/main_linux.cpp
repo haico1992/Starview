@@ -702,6 +702,9 @@ int main(int argc, char** argv) {
         maxState = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
         if (fs != fsState) {
             fsState = fs;
+            // Entering fullscreen hides the chrome right away (do not keep
+            // whatever reveal state was left over from before); leaving shows it.
+            overlay.chromeRevealed = !fs;
             overlay.SetDirty();
         }
         const bool revealed = !fsState || overlay.chromeRevealed;
