@@ -10225,11 +10225,17 @@ static HRESULT Load(const uint8_t *data, size_t size, const DecodeContext &ctx,
   // Coarse progress for the UI loading bar (LibRaw has no row callback).
   // Stages: LOAD_RAW -> size, PRE_INTERPOLATE -> ~0.1, INTERPOLATE (iter /
   // expected, the bulk of the time) -> 0.1..0.85, then the post stages.
-  // Returning non-zero would cancel the decode, so only check ctx.checkCancel
-  // on the same hook.
-  if (ctx.previewSink) {
-    struct ProgCtx { Starview::LongJobPreview *sink; const DecodeContext *ctx; };
-    static ProgCtx pc;
+  // The handler also polls the cancel predicate (a cancelled decode returns
+  // non-zero from the progress callback). Install it whenever either a sink
+  // or a cancel predicate is present: the neighbour prefetcher passes only
+  // checkCancel, and without the hook a RAW prefetch would be uncancellable
+  // (blocking the foreground WaitIdle() for the whole demosaic).
+  if (ctx.previewSink || ctx.checkCancel) {
+    struct ProgCtx {
+      Starview::LongJobPreview *sink;
+      const DecodeContext *ctx;
+    };
+    static thread_local ProgCtx pc;
     pc = {ctx.previewSink, &ctx};
     raw.set_progress_handler(
         [](void *, enum LibRaw_progress stage, int iter, int expected) -> int {
@@ -10249,7 +10255,7 @@ static HRESULT Load(const uint8_t *data, size_t size, const DecodeContext &ctx,
             case LIBRAW_PROGRESS_STRETCH: p = 0.95f; break;
             default: p = -1.0f; break;
           }
-          if (p >= 0.0f) {
+          if (c.sink && p >= 0.0f) {
             const float cur = c.sink->stageProgress.load(std::memory_order_relaxed);
             if (p > cur) c.sink->stageProgress.store(p, std::memory_order_relaxed);
           }

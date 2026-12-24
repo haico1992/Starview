@@ -845,8 +845,11 @@ int main(int argc, char** argv) {
     // Arm the neighbour prefetcher with the boot image's siblings; it stays
     // on hold until that first frame is on screen (tryTakeFrame releases it).
     prefetch.SetHdrContext(presenter.IsHdrAvailable(), forceHdr);
-    if (st.prefetchNeighbors) prefetch.SetNeighbors(siblings, siblingIdx);
+    // Hold BEFORE arming: SetNeighbors wakes the worker and the initial
+    // hold_ is false, so arming first lets it start decoding a neighbour
+    // while the boot image is still decoding (slowed cold start ~30 ms).
     prefetch.SetHold(true);
+    if (st.prefetchNeighbors) prefetch.SetNeighbors(siblings, siblingIdx);
 
     auto overlayInfo = [&]() {
         svui::OverlayInfo info;
