@@ -120,6 +120,17 @@ void Trace(const char* what) {
     std::fprintf(stderr, "[boot-trace] %8.2f ms  %s\n", ms, what);
 }
 
+// Per-image load timing (switching while the window is already open):
+// reset at every loadPath(), then reported when the frame is uploaded.
+std::chrono::steady_clock::time_point g_loadT0;
+void TraceLoad(const char* what) {
+    if (!g_trace) return;
+    const double ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - g_loadT0)
+                          .count();
+    std::fprintf(stderr, "[load-trace] %8.2f ms  %s\n", ms, what);
+}
+
 bool IsSupportedFile(const fs::path& p) {
     static const char* kExts[] = {
         ".png", ".apng", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif",
@@ -912,6 +923,7 @@ int main(int argc, char** argv) {
         auto frame = pre.TakeFrame(&meta, &loaderName, nullptr, 0);
         if (frame && presenter.UploadFrame(*frame)) {
             Trace(presenter.IsHdrActive() ? "HDR frame uploaded" : "frame uploaded");
+            TraceLoad("frame uploaded");
             if (frame->exifOrientation >= 1 && frame->exifOrientation <= 8)
                 curExifOrient = frame->exifOrientation;
             frameShown = true;
@@ -966,6 +978,10 @@ int main(int argc, char** argv) {
 
     auto loadPath = [&](const std::string& path) {
         currentPath = Utf8ToWide(path);
+        g_loadT0 = std::chrono::steady_clock::now();
+        TraceLoad(std::string("load start " +
+                              WideToUtf8(fs::path(currentPath).filename().wstring()))
+                      .c_str());
         // HDR-capable formats decode directly in HDR when the display supports
         // it, so no second (SDR) pass delays the colour transition.
         const bool hdrDecode = (forceHdr || (presenter.IsHdrAvailable() &&
