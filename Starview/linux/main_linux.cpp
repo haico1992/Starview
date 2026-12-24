@@ -36,18 +36,24 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace fs = std::filesystem;
 using namespace Starview;
 
 namespace {
+
+bool LooksHdrExt(const std::wstring& p);
 
 std::chrono::steady_clock::time_point g_t0;
 bool g_trace = false;
@@ -130,6 +136,196 @@ void TraceLoad(const char* what) {
                           .count();
     std::fprintf(stderr, "[load-trace] %8.2f ms  %s\n", ms, what);
 }
+
+// --- neighbour prefetch ----------------------------------------------------
+// Decode the previous 2 / next 2 siblings in a background thread so that
+// switching (arrow keys / edge clicks) uploads an already-decoded frame.
+// One worker, sequential decodes, small cache keyed by path; entries that
+// fall out of the ±2 window are dropped. The in-flight decode is cancelled
+// when the window moves (generation counter), so CPU is never wasted on a
+// file the user already navigated away from.
+class NeighborPrefetcher {
+public:
+    struct Entry {
+        std::shared_ptr<RawImageFrame> frame;
+        CImageLoader::ImageMetadata meta;
+        std::wstring loader;
+    };
+
+    NeighborPrefetcher() = default;
+    ~NeighborPrefetcher() { Stop(); }
+    NeighborPrefetcher(const NeighborPrefetcher&) = delete;
+    NeighborPrefetcher& operator=(const NeighborPrefetcher&) = delete;
+
+    void SetHdrContext(bool hdrAvailable, bool forceHdr) {
+        std::lock_guard lk(m_);
+        hdrAvailable_ = hdrAvailable;
+        forceHdr_ = forceHdr;
+    }
+
+    // Pause prefetch while the current image is still decoding (avoid
+    // stealing CPU from the load the user is waiting on). Bumping the
+    // generation also cancels an in-flight background decode.
+    void SetHold(bool hold) {
+        {
+            std::lock_guard lk(m_);
+            if (hold_ == hold) return;
+            hold_ = hold;
+            if (hold_) ++gen_;
+        }
+        cv_.notify_all();
+    }
+
+    void SetNeighbors(const std::vector<fs::path>& list, size_t idx, int radius = 2) {
+        std::vector<std::wstring> want;
+        for (int d = 1; d <= radius; ++d) {
+            if (idx + static_cast<size_t>(d) < list.size())
+                want.push_back(list[idx + static_cast<size_t>(d)].wstring());
+            if (idx >= static_cast<size_t>(d))
+                want.push_back(list[idx - static_cast<size_t>(d)].wstring());
+        }
+        {
+            std::lock_guard lk(m_);
+            want_ = std::move(want);
+            ++gen_;
+            // Drop cached frames that left the ±radius window.
+            for (auto it = cache_.begin(); it != cache_.end();) {
+                bool keep = false;
+                for (const auto& w : want_)
+                    if (w == it->first) { keep = true; break; }
+                if (!keep) it = cache_.erase(it); else ++it;
+            }
+        }
+        EnsureWorker();
+        cv_.notify_all();
+    }
+
+    // Non-blocking: take a prefetched frame for `path` if it is ready.
+    bool Take(const std::wstring& path, std::shared_ptr<RawImageFrame>* frame,
+              CImageLoader::ImageMetadata* meta, std::wstring* loader) {
+        std::lock_guard lk(m_);
+        auto it = cache_.find(path);
+        if (it == cache_.end()) return false;
+        *frame = std::move(it->second.frame);
+        if (meta) *meta = std::move(it->second.meta);
+        if (loader) *loader = std::move(it->second.loader);
+        cache_.erase(it);
+        return true;
+    }
+
+    void Stop() {
+        {
+            std::lock_guard lk(m_);
+            quit_ = true;
+            ++gen_;
+        }
+        cv_.notify_all();
+        if (thread_.joinable()) thread_.join();
+    }
+
+    // Block until the worker is not inside a decode. The preloader and the
+    // prefetcher must never decode at the same time (two concurrent libjxl
+    // decodes of the same file hung the app), so the foreground load calls
+    // this after SetHold(true) cancels the worker's in-flight decode.
+    void WaitIdle() {
+        std::unique_lock lk(m_);
+        cv_.wait(lk, [this]() { return !busy_; });
+    }
+
+private:
+    struct CancelCtx {
+        NeighborPrefetcher* self;
+        uint64_t gen;
+    };
+
+    bool Cancelled(uint64_t gen) {
+        std::lock_guard lk(m_);
+        return quit_ || gen_ != gen;
+    }
+
+    std::wstring NextWantedLocked() const {
+        for (const auto& w : want_)
+            if (!cache_.count(w)) return w;
+        return {};
+    }
+
+    void EnsureWorker() {
+        if (thread_.joinable()) return;
+        thread_ = std::thread([this]() { Run(); });
+    }
+
+    void Run() {
+        for (;;) {
+            std::wstring path;
+            bool hdr = false;
+            uint64_t gen = 0;
+            {
+                std::unique_lock lk(m_);
+                cv_.wait(lk, [&]() {
+                    return quit_ || (!hold_ && !NextWantedLocked().empty());
+                });
+                if (quit_) return;
+                path = NextWantedLocked();
+                if (path.empty()) continue;
+                gen = gen_;
+                hdr = forceHdr_ || (hdrAvailable_ && LooksHdrExt(path));
+                busy_ = true;
+            }
+
+            CImageLoader loader;
+            IWICImagingFactory* wic = nullptr;
+            SvCreateWICImagingFactory(&wic);
+            if (wic) loader.Initialize(wic);
+            auto frame = std::make_shared<RawImageFrame>();
+            CImageLoader::ImageMetadata m;
+            std::wstring ldr;
+            CancelCtx ctx{this, gen};
+            Starview::SimplePredicate cancel{
+                [](void* c) -> bool {
+                    auto* x = static_cast<CancelCtx*>(c);
+                    return x->self->Cancelled(x->gen);
+                },
+                &ctx};
+            const auto t0 = std::chrono::steady_clock::now();
+            const HRESULT hr = loader.LoadToFrame(
+                path.c_str(), frame.get(), nullptr, 0, 0, &ldr, cancel, &m,
+                /*allowFakeBase=*/true, /*isTitanMode=*/false,
+                hdr ? -1.0f : 0.0f, Starview::ColorPrimaries::SRGB, nullptr,
+                /*preserveFloat=*/hdr);
+            if (wic) wic->Release();
+            const double ms = std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - t0)
+                                   .count();
+            if (SUCCEEDED(hr) && frame->IsValid()) {
+                std::lock_guard lk(m_);
+                if (gen_ == gen) {
+                    cache_[path] = Entry{std::move(frame), std::move(m),
+                                         std::move(ldr)};
+                }
+            }
+            {
+                std::lock_guard lk(m_);
+                busy_ = false;
+            }
+            cv_.notify_all(); // wake WaitIdle()
+            if (g_trace)
+                std::fprintf(stderr, "[prefetch] %8.2f ms  %s\n", ms,
+                             WideToUtf8(fs::path(path).filename().wstring()).c_str());
+        }
+    }
+
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::thread thread_;
+    std::vector<std::wstring> want_;
+    std::unordered_map<std::wstring, Entry> cache_;
+    uint64_t gen_ = 0;
+    bool quit_ = false;
+    bool hold_ = false;
+    bool busy_ = false;
+    bool hdrAvailable_ = false;
+    bool forceHdr_ = false;
+};
 
 bool IsSupportedFile(const fs::path& p) {
     static const char* kExts[] = {
@@ -285,6 +481,7 @@ bool PrimaryDisplayHdrEnabled() {
 
 int main(int argc, char** argv) {
     g_t0 = std::chrono::steady_clock::now();
+    g_loadT0 = g_t0;
 
     // --- 1. argv parse (no SDL, no heavy state) ----------------------------
     std::vector<std::string> files;
@@ -601,6 +798,7 @@ int main(int argc, char** argv) {
     float panX = 0.0f, panY = 0.0f;
     std::vector<fs::path> siblings;
     size_t siblingIdx = 0;
+    NeighborPrefetcher prefetch;
 
 
     // --- animation playback state -----------------------------------------
@@ -641,6 +839,11 @@ int main(int argc, char** argv) {
         siblingIdx = it == siblings.end() ? 0 : static_cast<size_t>(it - siblings.begin());
     };
     refreshSiblingList();
+    // Arm the neighbour prefetcher with the boot image's siblings; it stays
+    // on hold until that first frame is on screen (tryTakeFrame releases it).
+    prefetch.SetHdrContext(presenter.IsHdrAvailable(), forceHdr);
+    prefetch.SetNeighbors(siblings, siblingIdx);
+    prefetch.SetHold(true);
 
     auto overlayInfo = [&]() {
         svui::OverlayInfo info;
@@ -936,6 +1139,8 @@ int main(int argc, char** argv) {
             zoom = 0.0f;
             panX = panY = 0.0f;
             presenter.SetViewTransform(zoom, panX, panY);
+            // Current image is on screen: start prefetching its neighbours.
+            prefetch.SetHold(false);
             // animation hand-off
             if (frame->animator && frame->animator->IsAnimated()) {
                 animator = frame->animator;
@@ -965,6 +1170,49 @@ int main(int argc, char** argv) {
             if (isRawExt(currentPath)) startEmbedPreview(currentPath, curImgW, curImgH);
         }
     };
+
+    // A prefetched neighbour is already decoded: upload it without touching
+    // the decode worker (cancel it first so it doesn't fight the prefetcher).
+    auto showPrefetched = [&]() -> bool {
+        if (currentPath.empty()) return false;
+        std::shared_ptr<RawImageFrame> frame;
+        CImageLoader::ImageMetadata pm;
+        std::wstring pl;
+        if (!prefetch.Take(currentPath, &frame, &pm, &pl)) return false;
+        if (!frame || !presenter.UploadFrame(*frame)) return false;
+        Trace(presenter.IsHdrActive() ? "HDR prefetched frame uploaded"
+                                      : "prefetched frame uploaded");
+        TraceLoad("prefetched frame uploaded");
+        meta = std::move(pm);
+        loaderName = std::move(pl);
+        if (frame->exifOrientation >= 1 && frame->exifOrientation <= 8)
+            curExifOrient = frame->exifOrientation;
+        frameShown = true;
+        loadingFrame = false;
+        // The prefetcher decoded with the same HDR decision as loadPath would
+        // (HDR when available + HDR-capable format), so the post-upload HDR
+        // upgrade check must not re-run and start another decode.
+        upgradeStarted = true;
+        if (st.exifOpen) fillExifRows();
+        zoom = 0.0f;
+        panX = panY = 0.0f;
+        presenter.SetViewTransform(zoom, panX, panY);
+        if (frame->animator && frame->animator->IsAnimated()) {
+            animator = frame->animator;
+            animTotal = animator->GetTotalFrames();
+            animFrame = 0;
+            animDelayMs = frame->frameMeta.delayMs > 0 ? frame->frameMeta.delayMs : 100;
+            animPlaying = animEnabled;
+            animNextTick = SDL_GetTicks() + animDelayMs;
+        } else {
+            animator.reset();
+            animPlaying = false;
+            animTotal = 0;
+            animFrame = 0;
+        }
+        overlay.SetDirty();
+        return true;
+    };
     startPreview();
     tryTakeFrame();
     pushOverlay();
@@ -982,6 +1230,31 @@ int main(int argc, char** argv) {
         TraceLoad(std::string("load start " +
                               WideToUtf8(fs::path(currentPath).filename().wstring()))
                       .c_str());
+        updateTitle();
+        refreshSiblingList();
+        // Neighbour prefetch: decode the ±2 siblings in the background once
+        // the current image is on screen; paused until then so it never
+        // competes with the load the user is waiting for.
+        prefetch.SetHdrContext(presenter.IsHdrAvailable(), forceHdr);
+        // Take the prefetched frame BEFORE SetNeighbors prunes the cache (the
+        // file we just navigated to is no longer a "neighbour" of itself).
+        const bool wasPrefetched = showPrefetched();
+        if (wasPrefetched) {
+            // Already decoded: cancel the old decode worker and show it now.
+            resetPreviewSink();
+            prefetch.SetHold(false);
+            prefetch.SetNeighbors(siblings, siblingIdx);
+            zoom = 0.0f;
+            panX = panY = 0.0f;
+            presenter.SetViewTransform(zoom, panX, panY);
+            overlay.SetDirty();
+            return;
+        }
+        // Hold the prefetcher first (cancels any in-flight neighbour decode),
+        // then point it at the new neighbourhood; tryTakeFrame releases it.
+        prefetch.SetHold(true);
+        prefetch.WaitIdle(); // never decode concurrently with the prefetcher
+        prefetch.SetNeighbors(siblings, siblingIdx);
         // HDR-capable formats decode directly in HDR when the display supports
         // it, so no second (SDR) pass delays the colour transition.
         const bool hdrDecode = (forceHdr || (presenter.IsHdrAvailable() &&
@@ -991,8 +1264,6 @@ int main(int argc, char** argv) {
         const bool prog = wantsProgressive(currentPath) || isRawExt(currentPath);
         pre.Start(currentPath, hdrDecode, hdrDecode ? -1.0f : 0.0f,
                   prog ? &previewSink : nullptr);
-        updateTitle();
-        refreshSiblingList();
         // Final image dimensions: layout target for the progressive preview.
         {
             CImageLoader::ImageHeaderInfo h{};
