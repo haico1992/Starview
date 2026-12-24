@@ -483,66 +483,54 @@ void Overlay::DrawMenu(Canvas& c, const OverlayInfo& info, const Settings& st) {
 }
 
 // ============================================================================
-// EXIF info dialog (context menu > Show EXIF info)
+// EXIF info panel (context menu > Show EXIF info; persistent top-left panel)
 // ============================================================================
 void Overlay::DrawExif(Canvas& c, const Settings& st) {
     const float s = scale_;
     const Palette pal = MakePalette(st.lightTheme);
-    const float pw = std::min(520 * s, w_ - 48 * s);
-    const float padX = 24 * s;
-    const float titleH = 50 * s;
-    const float rowH = 24 * s;
-    const float footerH = 52 * s;
-    const float keyW = 150 * s;
+    const float pw = std::min(360 * s, w_ - 48 * s);
+    const float margin = 16 * s;
+    const float padX = 14 * s;
+    const float titleH = 34 * s;
+    const float rowH = 20 * s;
+    const float keyW = 92 * s;
 
     const int n = static_cast<int>(st.exifRows.size());
-    // Fit inside the window; long lists are truncated to the visible rows.
-    const float avail = h_ - 24 * s;
-    const float maxRows = std::max(1, static_cast<int>((avail - titleH - footerH - 16 * s) / rowH));
+    const float avail = h_ - 2 * margin;
+    const float maxRows = std::max(1, static_cast<int>((avail - titleH - 12 * s) / rowH));
     const int rows = std::min(n, static_cast<int>(maxRows));
-    const float ph = titleH + rows * rowH + footerH + 10 * s;
-    const float px = (w_ - pw) * 0.5f;
-    const float y = std::max(12 * s, (h_ - ph) * 0.5f);
+    const float ph = titleH + rows * rowH + 12 * s;
+    const float px = margin, y = margin;
 
-    c.FillRoundRect(px, y + 5 * s, pw, ph, 14 * s, WithAlpha(pal.shadow, 100));
-    c.FillRoundRect(px, y, pw, ph, 14 * s, pal.panelBg);
-    c.StrokeRoundRect(px, y, pw, ph, 14 * s, 1.0f, pal.panelBorder);
+    c.FillRoundRect(px + 1 * s, y + 3 * s, pw, ph, 10 * s, WithAlpha(pal.shadow, 70));
+    c.FillRoundRect(px, y, pw, ph, 10 * s, WithAlpha(pal.pillBg, st.lightTheme ? 235 : 215));
+    c.StrokeRoundRect(px, y, pw, ph, 10 * s, 1.0f, pal.pillBorder);
 
-    c.DrawText(px + padX, y + 34 * s, "EXIF info", 17 * s, pal.text, true);
+    c.DrawText(px + padX, y + 22 * s, "EXIF info", 12.5f * s, pal.text, true);
 
     float ry = y + titleH;
     if (n == 0) {
         c.DrawText(px + padX, ry + rowH * 0.5f + 4 * s, "No EXIF metadata in this file.",
-                   12.5f * s, pal.textDim, false);
+                   11.5f * s, pal.textDim, false);
     }
     for (int i = 0; i < rows; ++i) {
         const std::string& k = st.exifRows[static_cast<size_t>(i)].first;
         std::string v = st.exifRows[static_cast<size_t>(i)].second;
-        c.DrawText(px + padX, ry + rowH * 0.5f + 4 * s, k, 11.5f * s, pal.textDim, false);
-        // Truncate the value to the remaining width (UTF-8 aware).
+        c.DrawText(px + padX, ry + rowH * 0.5f + 3.5f * s, k, 10.5f * s, pal.textDim, false);
         const float maxW = pw - padX - keyW - padX;
-        while (!v.empty() && c.TextWidth(v, 12.5f * s, false) > maxW) {
+        while (!v.empty() && c.TextWidth(v, 11.0f * s, false) > maxW) {
             v.pop_back();
             while (!v.empty() && (static_cast<unsigned char>(v.back()) & 0xC0) == 0x80) v.pop_back();
         }
-        c.DrawText(px + padX + keyW, ry + rowH * 0.5f + 4 * s, v, 12.5f * s, pal.text, false);
+        c.DrawText(px + padX + keyW, ry + rowH * 0.5f + 3.5f * s, v, 11.0f * s, pal.text, false);
         ry += rowH;
     }
     if (rows < n) {
-        c.DrawText(px + padX, ry + rowH * 0.5f + 4 * s,
-                   "... " + std::to_string(n - rows) + " more", 11.5f * s, pal.textDim, false);
+        c.DrawText(px + padX, ry + rowH * 0.5f + 3.5f * s,
+                   "... " + std::to_string(n - rows) + " more", 10.5f * s, pal.textDim, false);
     }
-
-    // Close button.
-    const float bw = 96 * s, bh = 32 * s;
-    const float bx = px + (pw - bw) * 0.5f;
-    const float by = y + ph - bh - 12 * s;
-    c.FillRoundRect(bx, by, bw, bh, 7 * s,
-                    hover_ == Hit::AboutOk ? Mix(pal.accent, Rgb(0xFFFFFF), 0.15f)
-                                           : pal.accent);
-    c.DrawTextCentered(bx + bw * 0.5f, by + bh * 0.5f + 4.5f * s, "Close", 12.5f * s,
-                       pal.onAccent, false);
-    AddRow(Hit::AboutOk, bx, by, bw, bh);
+    // Swallow clicks on the panel so they don't reach the edge nav zones.
+    AddRow(Hit::ExifPanel, px, y, pw, ph);
 }
 
 // ============================================================================
@@ -811,14 +799,8 @@ bool Overlay::Render(const OverlayInfo& info, const Settings& st, float windowW,
     }
     if (info.renaming) DrawRename(canvas_, info, st);
     if (info.menuOpen) DrawMenu(canvas_, info, st);
-
-    if (st.exifOpen) {
-        // Dim backdrop + modal dialog (context menu > Show EXIF info).
-        canvas_.FillRect(0, 0, static_cast<float>(w_), static_cast<float>(h_), pal.dim);
-        AddRow(Hit::SettingsBackdrop, 0, 0, static_cast<float>(w_), static_cast<float>(h_));
-        DrawExif(canvas_, st);
-        return true;
-    }
+    // Persistent EXIF info panel: top-left, stays open until toggled off.
+    if (st.exifOpen && info.hasImage) DrawExif(canvas_, st);
 
     if (st.firstRun) {
         // Dim backdrop + modal dialog.

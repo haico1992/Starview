@@ -21,6 +21,7 @@ enum class Hit {
     WindowClose,
     ControlBar,     // the top-right control pill's background (drag handle)
     InfoBar,
+    ExifPanel,      // the persistent EXIF info panel (top-left)
     SettingsBackdrop,
     SettingsClose,
     SettingsHelp,

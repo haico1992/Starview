@@ -729,9 +729,9 @@ int main(int argc, char** argv) {
         }
     };
 
-    // Build the EXIF dialog rows from the loader metadata (plus a direct
+    // Build the EXIF panel rows from the loader metadata (plus a direct
     // easyexif parse as a fallback for JPEGs when the loader left it empty).
-    auto openExifDialog = [&]() {
+    auto fillExifRows = [&]() {
         st.exifRows.clear();
         auto add = [&](const char* k, const std::string& v) {
             if (!v.empty()) st.exifRows.emplace_back(k, v);
@@ -815,6 +815,10 @@ int main(int argc, char** argv) {
         }
         st.exifOpen = true;
         overlay.SetDirty();
+    };
+    auto openExifDialog = [&]() {
+        st.exifOpen = true;
+        fillExifRows();
     };
 
     auto pushOverlay = [&]() {
@@ -915,6 +919,7 @@ int main(int argc, char** argv) {
             // The preview bytes live inside the full-frame decode now, so
             // there is no worker to stop: the last snapshot is simply faded
             // into the finished frame.
+            if (st.exifOpen) fillExifRows(); // refresh the EXIF panel for the new file
             overlay.SetDirty();
             zoom = 0.0f;
             panX = panY = 0.0f;
@@ -1270,8 +1275,10 @@ int main(int argc, char** argv) {
         {"click right edge (next image)", svui::Hit::NavNext, 0, SDL_KMOD_NONE},
         {"right-click (context menu)", svui::Hit::None, 0, SDL_KMOD_NONE, nullptr,
          SDL_BUTTON_RIGHT},
-        {"click Show EXIF info", svui::Hit::MenuExif, 0, SDL_KMOD_NONE},
-        {"close EXIF info", svui::Hit::AboutOk, 0, SDL_KMOD_NONE},
+        {"click Show EXIF info (opens panel)", svui::Hit::MenuExif, 0, SDL_KMOD_NONE},
+        {"right-click (context menu)", svui::Hit::None, 0, SDL_KMOD_NONE, nullptr,
+         SDL_BUTTON_RIGHT},
+        {"click Show EXIF info (toggles panel off)", svui::Hit::MenuExif, 0, SDL_KMOD_NONE},
     };
     size_t selftestStep = 0;
     int selftestFrames = 0;
@@ -1509,6 +1516,10 @@ int main(int argc, char** argv) {
                                 // the compositor moves the window via the hit
                                 // test, so just swallow the click (no pan).
                                 break;
+                            case svui::Hit::ExifPanel:
+                                // Persistent EXIF panel: swallow clicks (no pan,
+                                // no edge navigation).
+                                break;
                             case svui::Hit::NavPrev:
                             case svui::Hit::NavNext: {
                                 // Click / touch on the left or right edge steps
@@ -1576,11 +1587,6 @@ int main(int argc, char** argv) {
                                 overlay.SetDirty();
                                 break;
                             case svui::Hit::SettingsBackdrop:
-                                if (st.exifOpen) {
-                                    st.exifOpen = false;
-                                    overlay.SetDirty();
-                                    break;
-                                }
                                 if (st.firstRun) {
                                     svmime::MarkAssociationsApplied();
                                     st.firstRun = false;
@@ -1646,7 +1652,6 @@ int main(int argc, char** argv) {
                                 overlay.SetDirty(); break;
                             case svui::Hit::AboutOk:
                                 st.aboutOpen = false;
-                                st.exifOpen = false;
                                 overlay.SetDirty(); break;
                             case svui::Hit::PlayPause:
                                 if (animator) {
@@ -1699,7 +1704,12 @@ int main(int argc, char** argv) {
                                 break;
                             case svui::Hit::MenuExif:
                                 menuOpen = false;
-                                openExifDialog();
+                                if (st.exifOpen) {
+                                    st.exifOpen = false;
+                                    overlay.SetDirty();
+                                } else {
+                                    openExifDialog();
+                                }
                                 break;
                             case svui::Hit::MenuRename:
                                 menuOpen = false;
@@ -1852,14 +1862,6 @@ int main(int argc, char** argv) {
                     if (menuOpen && key == SDLK_ESCAPE) {
                         menuOpen = false;
                         overlay.SetDirty();
-                        break;
-                    }
-                    if (st.exifOpen) {
-                        // The EXIF dialog is modal: Esc / Enter / Space close it.
-                        if (key == SDLK_ESCAPE || key == SDLK_RETURN || key == SDLK_SPACE) {
-                            st.exifOpen = false;
-                            overlay.SetDirty();
-                        }
                         break;
                     }
                     if (key == SDLK_ESCAPE) {
